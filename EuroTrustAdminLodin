@@ -1,0 +1,127 @@
+/admin-request-reset
+
+/admin-reset-password
+
+/admin-change-password
+
+1) 📩 Admin Password Reset Request Page (/admin-request-reset)
+
+HTML Form
+
+<h2>EuroTrust Admin Password Reset</h2>
+<form action="/admin-request-reset" method="post">
+  <input type="email" name="email" placeholder="Enter your admin email" required />
+  <button type="submit">Request Reset</button>
+</form>
+<p>You will receive an email with a secure reset link if the account exists.</p>
+
+Server JS
+
+onSubmit("/admin-request-reset", async ({ email }) => {
+  let user = await findOne("Users", { email: email, role: "admin" });
+  if (!user) return { success: true }; // Do not reveal if email exists
+
+  let token = randomHex(48);
+  await update("Users", { id: user.id }, {
+    reset_token: token,
+    reset_expires: nowPlusMinutes(60)
+  });
+
+  let resetUrl = `https://eurotrust.create.xyz/admin-reset-password?token=${token}`;
+
+  sendEmail({
+    to: user.email,
+    subject: "EuroTrust Admin Password Reset",
+    body: `Click this link to reset your password:\n\n${resetUrl}\n\nLink expires in 1 hour.`
+  });
+
+  sendTelegram(`🛡️ EuroTrust: Admin password reset requested for ${user.email}`);
+  return { success: true };
+});
+
+Admin Password Reset Page (/admin-reset-password)
+
+<h2>Reset Admin Password</h2>
+<form action="/admin-reset-password" method="post">
+  <input type="hidden" name="token" value="{{ params.token }}" />
+  <input type="password" name="new_password" placeholder="New password" required />
+  <input type="password" name="confirm_password" placeholder="Confirm password" required />
+  <button type="submit">Set New Password</button>
+</form>
+
+Server JS
+
+onSubmit("/admin-reset-password", async ({ token, new_password, confirm_password }) => {
+  if (new_password !== confirm_password) throw "Passwords do not match";
+
+  let user = await findOne("Users", { reset_token: token, role: "admin" });
+  if (!user || user.reset_expires < now()) throw "Invalid or expired reset link";
+
+  let hash = await bcrypt.hash(new_password, 12);
+
+  await update("Users", { id: user.id }, {
+    password_hash: hash,
+    reset_token: null,
+    reset_expires: null
+  });
+
+  insert("AdminLogs", {
+    admin_id: user.id,
+    action: "password_reset",
+    timestamp: now()
+  });
+
+  sendEmail({
+    to: "admin@eurotrust.eu",
+    subject: "EuroTrust Admin Password Reset",
+    body: `Admin ${user.email} reset their password at ${now()}`
+  });
+
+  sendTelegram(`✅ EuroTrust: Admin ${user.email} reset password at ${now()}`);
+
+  return { success: true, redirect: "/admin-login?reset=success" };
+});
+
+Admin Change Password Page (/admin-change-password)
+
+<h2>Change Password</h2>
+<form action="/admin-change-password" method="post">
+  <input type="password" name="current_password" placeholder="Current password" required />
+  <input type="password" name="new_password" placeholder="New password" required />
+  <input type="password" name="confirm_password" placeholder="Confirm new password" required />
+  <button type="submit">Change Password</button>
+</form>
+
+Server JS
+
+onSubmit("/admin-change-password", async ({ current_password, new_password, confirm_password }, currentUser) => {
+  if (new_password !== confirm_password) throw "Passwords do not match";
+
+  let user = await findOne("Users", { id: currentUser.id, role: "admin" });
+  if (!user) throw "Admin not found";
+
+  let valid = await bcrypt.compare(current_password, user.password_hash);
+  if (!valid) throw "Incorrect current password";
+
+  if (new_password.length < 12) throw "Password must be at least 12 characters";
+
+  let hash = await bcrypt.hash(new_password, 12);
+
+  await update("Users", { id: user.id }, { password_hash: hash });
+
+  insert("AdminLogs", {
+    admin_id: user.id,
+    action: "password_change",
+    timestamp: now()
+  });
+
+  sendEmail({
+    to: "admin@eurotrust.eu",
+    subject: "EuroTrust Admin Password Changed",
+    body: `Admin ${user.email} changed their password at ${now()}`
+  });
+
+  sendTelegram(`🔑 EuroTrust: Admin ${user.email} changed password at ${now()}`);
+
+  return { success: true, redirect: "/admin-dashboard?password=updated" };
+});
